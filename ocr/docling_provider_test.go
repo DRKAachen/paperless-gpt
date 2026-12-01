@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/gardar/ocrchestra/pkg/hocr"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/stretchr/testify/assert"
 )
@@ -257,4 +258,112 @@ func TestNewProvider_DoclingOutputFormat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// doclingHOCRResponse carries the geometry the text layer is built from.
+const doclingHOCRResponse = `{
+  "status": "success",
+  "document": {
+    "filename": "document.pdf",
+    "text_content": "Invoice",
+    "json_content": {
+      "pages": {"1": {"page_no": 1, "size": {"width": 595.0, "height": 842.0}}},
+      "texts": [{"label": "text", "text": "Invoice November",
+        "prov": [{"page_no": 1, "bbox": {"l": 70.0, "t": 800.0, "r": 300.0, "b": 788.0, "coord_origin": "BOTTOMLEFT"}}]}]
+    }
+  }
+}`
+
+func TestDoclingProvider_RequestsJSONOnlyWhenHOCREnabled(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		enableHOCR bool
+		want       []string
+	}{
+		{name: "hOCR off", enableHOCR: false, want: []string{"md"}},
+		{name: "hOCR on", enableHOCR: true, want: []string{"md", "json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotToFormats []string
+			server := setupDoclingTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.NoError(t, r.ParseMultipartForm(10<<20))
+				gotToFormats = r.MultipartForm.Value["to_formats"]
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, doclingHOCRResponse)
+			})
+			defer server.Close()
+
+			provider := newTestDoclingProvider(server.URL)
+			provider.enableHOCR = tc.enableHOCR
+
+			_, err := provider.ProcessImage(context.Background(), []byte("dummy"), 1)
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, gotToFormats)
+		})
+	}
+}
+
+func TestDoclingProvider_CollectsHOCRPages(t *testing.T) {
+	server := setupDoclingTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, doclingHOCRResponse)
+	})
+	defer server.Close()
+
+	provider := newTestDoclingProvider(server.URL)
+	provider.enableHOCR = true
+
+	// ocr.go uses this interface to decide whether a searchable PDF is possible.
+	var capable interface {
+		IsHOCREnabled() bool
+		GetHOCRPages() []hocr.Page
+		GetHOCRDocument() (*hocr.HOCR, error)
+		ResetHOCR()
+	} = provider
+	assert.True(t, capable.IsHOCREnabled())
+
+	result, err := provider.ProcessImage(context.Background(), []byte("dummy"), 3)
+	assert.NoError(t, err)
+	assert.NotNil(t, result.HOCRPage)
+	assert.Equal(t, "1", result.Metadata["hocr_pages"])
+
+	pages := capable.GetHOCRPages()
+	assert.Len(t, pages, 1)
+	assert.Equal(t, 3, pages[0].PageNumber, "the caller's page number wins over docling's")
+
+	doc, err := capable.GetHOCRDocument()
+	assert.NoError(t, err)
+	assert.Len(t, doc.Pages, 1)
+	assert.Equal(t, "Docling", doc.Metadata["ocr-system"])
+
+	// Pages accumulate across calls and ordering follows the page number.
+	_, err = provider.ProcessImage(context.Background(), []byte("dummy"), 1)
+	assert.NoError(t, err)
+	pages = capable.GetHOCRPages()
+	assert.Len(t, pages, 2)
+	assert.Equal(t, 1, pages[0].PageNumber)
+	assert.Equal(t, 3, pages[1].PageNumber)
+
+	capable.ResetHOCR()
+	assert.Empty(t, capable.GetHOCRPages())
+	_, err = capable.GetHOCRDocument()
+	assert.Error(t, err)
+}
+
+func TestDoclingProvider_SurvivesResponseWithoutGeometry(t *testing.T) {
+	server := setupDoclingTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"status":"success","document":{"text_content":"text only"}}`)
+	})
+	defer server.Close()
+
+	provider := newTestDoclingProvider(server.URL)
+	provider.enableHOCR = true
+
+	// Missing json_content must still yield text rather than failing the run.
+	result, err := provider.ProcessImage(context.Background(), []byte("dummy"), 1)
+	assert.NoError(t, err)
+	assert.Equal(t, "text only", result.Text)
+	assert.Nil(t, result.HOCRPage)
+	assert.Empty(t, provider.GetHOCRPages())
 }
