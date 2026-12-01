@@ -8,8 +8,11 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"sort"
+	"sync"
 	"time"
 
+	"github.com/gardar/ocrchestra/pkg/hocr"
 	"github.com/hashicorp/go-retryablehttp"
 	"github.com/sirupsen/logrus"
 )
@@ -22,6 +25,10 @@ type DoclingProvider struct {
 	ocrEngine       string
 	outputFormat    string
 	httpClient      *retryablehttp.Client
+
+	enableHOCR bool
+	mu         sync.Mutex
+	hocrPages  []hocr.Page
 }
 
 // newDoclingProvider creates a new Docling OCR provider
@@ -44,9 +51,11 @@ func newDoclingProvider(config Config) (*DoclingProvider, error) {
 		ocrEngine:       config.DoclingOCREngine,
 		outputFormat:    config.DoclingOutputFormat,
 		httpClient:      client,
+		enableHOCR:      config.EnableHOCR,
+		hocrPages:       make([]hocr.Page, 0),
 	}
 
-	logger.Info("Successfully initialized Docling provider")
+	logger.WithField("enable_hocr", config.EnableHOCR).Info("Successfully initialized Docling provider")
 	return provider, nil
 }
 
@@ -94,6 +103,12 @@ func (p *DoclingProvider) ProcessImage(ctx context.Context, imageContent []byte,
 	// Note: Docling expects boolean fields as strings "true"/"false"
 	if err := writer.WriteField("to_formats", p.outputFormat); err != nil {
 		return nil, fmt.Errorf("set to_formats: %w", err)
+	}
+	// The document JSON is the only output carrying bounding boxes.
+	if p.enableHOCR {
+		if err := writer.WriteField("to_formats", "json"); err != nil {
+			return nil, fmt.Errorf("set to_formats (json): %w", err)
+		}
 	}
 	if err := writer.WriteField("do_ocr", "true"); err != nil {
 		return nil, fmt.Errorf("set do_ocr: %w", err)
@@ -200,8 +215,79 @@ func (p *DoclingProvider) ProcessImage(ctx context.Context, imageContent []byte,
 		},
 	}
 
+	if p.enableHOCR {
+		// Page 0 means the whole document, so docling's own numbering applies.
+		forcePageNumber := 0
+		if pageNumber > 0 {
+			forcePageNumber = pageNumber
+		}
+
+		pages, err := hocrPagesFromDoclingDocument(doclingResp.Document.JSONContent, forcePageNumber)
+		if err != nil {
+			logger.WithError(err).Warn("Could not build hOCR pages from Docling response")
+		} else {
+			p.mu.Lock()
+			p.hocrPages = append(p.hocrPages, pages...)
+			p.mu.Unlock()
+
+			if len(pages) == 1 {
+				result.HOCRPage = &pages[0]
+			}
+			result.Metadata["hocr_pages"] = fmt.Sprintf("%d", len(pages))
+			logger.WithField("hocr_pages", len(pages)).Info("Built hOCR pages from Docling geometry")
+		}
+	}
+
 	logger.WithField("content_length", len(result.Text)).Info("Successfully processed image with Docling")
 	return result, nil
+}
+
+// IsHOCREnabled returns whether hOCR generation is enabled
+func (p *DoclingProvider) IsHOCREnabled() bool {
+	return p.enableHOCR
+}
+
+// GetHOCRPages returns the collected hOCR pages, ordered by page number
+func (p *DoclingProvider) GetHOCRPages() []hocr.Page {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	result := make([]hocr.Page, len(p.hocrPages))
+	copy(result, p.hocrPages)
+	sort.SliceStable(result, func(i, j int) bool {
+		return result[i].PageNumber < result[j].PageNumber
+	})
+	return result
+}
+
+// GetHOCRDocument creates an hOCR document from the collected pages
+func (p *DoclingProvider) GetHOCRDocument() (*hocr.HOCR, error) {
+	if !p.enableHOCR {
+		return nil, fmt.Errorf("hOCR generation is not enabled")
+	}
+
+	pages := p.GetHOCRPages()
+	if len(pages) == 0 {
+		return nil, fmt.Errorf("no hOCR pages collected")
+	}
+
+	return &hocr.HOCR{
+		Title:    "Document OCR",
+		Language: "unknown",
+		Metadata: map[string]string{
+			"ocr-system":          "Docling",
+			"ocr-number-of-pages": fmt.Sprintf("%d", len(pages)),
+			"ocr-capabilities":    "ocr_page ocr_par ocr_line ocrx_word",
+		},
+		Pages: pages,
+	}, nil
+}
+
+// ResetHOCR clears the collected hOCR pages
+func (p *DoclingProvider) ResetHOCR() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.hocrPages = make([]hocr.Page, 0)
 }
 
 // DoclingConvertResponse mirrors the structure of the /v1alpha/convert/file JSON response
@@ -216,5 +302,7 @@ type DoclingDocumentResponse struct {
 	Filename    string `json:"filename"`
 	MdContent   string `json:"md_content"`
 	TextContent string `json:"text_content"`
-	// Add other fields like json_content, html_content if needed
+	// JSONContent is requested only when hOCR is enabled.
+	JSONContent *doclingDocument `json:"json_content"`
+	// Add other fields like html_content if needed
 }
