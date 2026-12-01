@@ -423,8 +423,8 @@ paperless-gpt supports four different OCR providers, each with unique strengths 
   - Strong form field detection
   - Multi-language support
   - High accuracy on structured documents
-  - **Exclusive hOCR generation** for creating searchable PDFs with text layers
-  - **Only provider that supports** enhanced PDF generation features
+  - **Word-level hOCR generation** for creating searchable PDFs with text layers
+  - Most accurate text positioning of all providers that support searchable PDFs
 - **Best For**:
   - Forms and structured documents
   - Documents with tables
@@ -449,6 +449,7 @@ paperless-gpt supports four different OCR providers, each with unique strengths 
   - Supports various input and output formats (including text)
   - Utilizes multiple OCR engines (EasyOCR, Tesseract, etc.)
   - Can be run locally or in a private network
+  - **hOCR and searchable PDFs** without sending anything to a cloud service. The geometry comes from docling's document JSON, which is requested automatically alongside the configured output format. Boxes are item-level, so the text layer is searchable and copyable but less precisely placed than Google Document AI's word boxes. The `standard` pipeline is recommended for this: the `vlm` pipeline transcribes well but its coordinates are not reliable enough for an overlay
 - **Best For**:
   - Users who prefer a self-hosted solution
   - Environments where data privacy is paramount
@@ -491,13 +492,13 @@ paperless-gpt offers different methods for processing documents, giving you flex
 
 Different OCR providers support different processing modes:
 
-| Provider | Image Mode | PDF Mode | Whole PDF Mode |
-|----------|------------|----------|----------------|
-| **LLM-based OCR** (OpenAI/Ollama) | ✅ | ❌ | ❌ |
-| **Azure Document Intelligence** | ✅ | ❌ | ❌ |
-| **Google Document AI** | ✅ | ✅ | ✅ |
-| **Mistral OCR** | ✅ | ✅ | ✅ |
-| **Docling Server** | ✅ | ✅ | ✅ |
+| Provider | Image Mode | PDF Mode | Whole PDF Mode | hOCR / searchable PDF |
+|----------|------------|----------|----------------|-----------------------|
+| **LLM-based OCR** (OpenAI/Ollama) | ✅ | ❌ | ❌ | ❌ |
+| **Azure Document Intelligence** | ✅ | ❌ | ❌ | ❌ |
+| **Google Document AI** | ✅ | ✅ | ✅ | ✅ word-level |
+| **Mistral OCR** | ✅ | ✅ | ✅ | ❌ |
+| **Docling Server** | ✅ | ✅ | ✅ | ✅ item-level |
 
 > **Important**: paperless-gpt will validate your configuration at startup and prevent unsupported mode/provider combinations. If you specify an unsupported mode for your provider, the application will fail to start with a clear error message.
 
@@ -540,14 +541,14 @@ The idea comes from [doc-router](https://github.com/misbahsy/doc-router): don't 
 
 paperless-gpt includes powerful OCR enhancements that go beyond basic text extraction:
 
-> **Important Note**: The PDF text layer generation and hOCR features are currently **only supported with Google Document AI** as the OCR provider. These features are not available when using LLM-based OCR or Azure Document Intelligence.
+> **Important Note**: PDF text layer generation and hOCR need an OCR provider that reports where the text sits on the page. **Google Document AI** (word-level boxes) and **Docling** (item-level boxes, see below) do; LLM-based OCR, Azure Document Intelligence and Mistral OCR do not, and a run that asks for a searchable PDF with those providers is rejected instead of silently producing an empty layer.
 
 ### PDF Text Layer Generation
 
-- **Searchable & Selectable PDFs**: Creates PDFs with transparent text overlays accurately positioned over each word in the document
-- **hOCR Integration**: Utilizes hOCR format (HTML-based OCR representation) to maintain precise text positioning
+- **Searchable & Selectable PDFs**: Creates PDFs with transparent text overlays positioned over the text in the document
+- **hOCR Integration**: Utilizes hOCR format (HTML-based OCR representation) to maintain text positioning
 - **Document Quality Improvement**: Makes documents both searchable and selectable while preserving the original appearance
-- **Google Document AI Required**: These features rely on Google Document AI's ability to generate hOCR data with accurate word positions
+- **Accuracy depends on the provider**: Google Document AI returns a box per word, so the overlay matches the scan word for word. Docling returns one box per text item (paragraph, heading, table cell); paperless-gpt splits those into lines and words by text length, which makes the document searchable and copyable but places individual words less precisely
 
 ### Local File Saving
 
