@@ -4,6 +4,7 @@ go 1.27.1
 
 require (
 	cloud.google.com/go/documentai v1.50.0
+	codeberg.org/go-pdf/fpdf v0.11.0
 	github.com/Masterminds/sprig/v3 v3.3.0
 	github.com/disintegration/imaging v1.6.2
 	github.com/fatih/color v1.19.0
@@ -32,7 +33,6 @@ require (
 	cloud.google.com/go/auth/oauth2adapt v0.2.8 // indirect
 	cloud.google.com/go/compute/metadata v0.9.0 // indirect
 	cloud.google.com/go/longrunning v1.2.0 // indirect
-	codeberg.org/go-pdf/fpdf v0.11.0 // indirect
 	dario.cat/mergo v1.0.2 // indirect
 	github.com/Masterminds/goutils v1.1.1 // indirect
 	github.com/Masterminds/semver/v3 v3.4.0 // indirect
