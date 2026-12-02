@@ -482,9 +482,12 @@ func (app *App) ProcessDocumentOCR(ctx context.Context, documentID int, options 
 				wantLocalPDF := app.createLocalPDF && app.localPDFPath != ""
 				if wantLocalPDF || options.UploadPDF {
 					var processedPageCount int
-					if processMode == "pdf" || processMode == "whole_pdf" {
+					switch processMode {
+					case "whole_pdf":
+						processedPageCount = len(hocrDoc.Pages)
+					case "pdf":
 						processedPageCount = len(ocrTexts)
-					} else {
+					default:
 						processedPageCount = len(imagePaths)
 					}
 
